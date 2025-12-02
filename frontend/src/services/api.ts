@@ -1,12 +1,32 @@
-// frontend/src/services/api.ts (VERSÃO FINAL COM listCrasCases CORRIGIDA)
+// frontend/src/services/api.ts 
+
+import { 
+    CasoBuscaRapida as CasoBuscaRapidaType, 
+    InstrumentalDetalheTypeLocal,
+    RequerimentoBEFormValues,
+    ResultadoAnalise, 
+} from '../types/instrumental';
 
 const API_BASE_URL = "http://localhost:4000";
 const CRAS_BASE_URL = '/api/cras'; 
 
 // -------------------------------------------------------------------
-// --- TIPOS DE DADOS E INTERFACES BASE (MANTIDOS) ---
+// 🚨 V.108: FUNÇÃO DE PARSING NUMÉRICO ROBUSTO (Resolve R$ 0,00)
 // -------------------------------------------------------------------
+const parseSafeFloat = (value: any): number => {
+    if (value === null || value === undefined) return 0;
+    const strValue = String(value);
+    // 🛑 V.108: CRUCIAL: Substitui a VÍRGULA por PONTO antes do parse
+    const normalized = strValue.trim().replace(",", "."); 
+    const parsed = parseFloat(normalized);
+    return isNaN(parsed) ? 0 : parsed;
+};
 
+
+// -------------------------------------------------------------------
+// --- TIPOS DE DADOS E INTERFACES BASE ---
+// ... (Interfaces mantidas, excluídas por brevidade) ...
+// -------------------------------------------------------------------
 export interface FiltrosBase {
     mes?: string;
     tecRef?: string;
@@ -21,7 +41,7 @@ type LoginResponse = {
     user: { 
         id: number; 
         username: string; 
-        role: string; 
+        roles: string[]; 
         nome_completo: string; 
         cargo: string; 
         is_active: boolean; 
@@ -42,12 +62,116 @@ export interface Anexo {
 export interface User {
     id: number;
     username: string;
-    role: string;
+    roles: string[];
     nome_completo: string;
     cargo: string;
     is_active: boolean;
     unit_id: number | null; 
 }
+
+export interface InstrumentalPayload {
+    caso_id: number | null; 
+    tipo_instrumental: string | null;
+    assunto: string | null;
+    conteudo: string;
+    parecer_status: string;
+    unit_id: number;
+    valor_concessao?: number; 
+    dados_concessao_jsonb?: any; 
+}
+
+export interface Instrumental {
+    id: number;
+    unit_id: number;
+    caso_id: number | null; 
+    servidor_id: number;
+    tipo_instrumental: string;
+    assunto: string | null;
+    conteudo: string;
+    parecer_status: string;
+}
+
+export interface Memorando {
+    id: number;
+    numero_memorando: string;
+    data_emissao: string;
+    data_recebimento_setor: string | null;
+    servidor_emissor_nome: string; 
+    status: string;
+    total_pareceres?: number | string; 
+}
+
+export interface GerarMemorandoPayload {
+    numero_memorando: string;
+    data_emissao: string;
+}
+
+export interface ParecerPendente {
+    id: number;
+    data_atendimento: string;
+    assunto: string;
+    servidor_nome: string;
+    valor_concessao: number; 
+    requerente_nome: string; 
+}
+
+export interface ParecerVinculado extends ParecerPendente {
+    parecer_status: string;
+    beneficio_solicitado_nome: string; 
+}
+
+export interface InstrumentalListado extends Instrumental {
+    data_instrumental: string;
+    servidor_nome: string; 
+}
+
+export type InstrumentalDetalheType = InstrumentalDetalheTypeLocal;
+
+export interface HistoricoEvento {
+    id: number;
+    fase: 'REQUERIMENTO' | 'ANALISE' | 'LOTE' | 'PAGAMENTO' | 'RECEBIDO_SETOR' | 'INDEFERIMENTO'; 
+    data_acao: string;
+    responsavel_nome: string;
+    detalhes?: string;
+    is_current: boolean; 
+}
+
+export interface HistoricoCaso {
+    id: number;
+    caso_id: number;
+    data_instrumental: string;
+    tipo_instrumental: string;
+    parecer_status: string;
+    servidor_nome: string;
+}
+
+// 🚨 CORREÇÃO V.114: Interface SugestaoLote atualizada
+export interface SugestaoLote {
+    tipo_instrumental: string;
+    total_processos: number;
+    total_valor: number;
+    servidor_id: number;
+    servidor_nome: string;
+    
+    // 🛑 Adicionando campos necessários para o PainelSugestaoLotes.tsx
+    key: string; 
+    tipo_beneficio: string;
+}
+
+export type CasoBuscaRapida = CasoBuscaRapidaType; 
+
+
+// -------------------------------------------------------------------
+// 🛑 NOVAS INTERFACES P/ SUGESTÃO DE ELEGIBILIDADE (IA/ALGORITMO) 🛑
+// -------------------------------------------------------------------
+
+export interface AnalisePayload {
+    dadosConcessaoJsonb: RequerimentoBEFormValues; 
+    valorConcessao: number;
+    rendaTotal: number; 
+    membrosFamilia: number; 
+}
+// ... (Restante das interfaces mantidas) ...
 
 export type MseTipo = 'LA' | 'PSC' | 'LA + PSC';
 export type MseSituacao = 'CUMPRIMENTO' | 'DESCUMPRIMENTO';
@@ -63,11 +187,11 @@ export interface MseRegistroResumido {
     mse_data_inicio: string; situacao: MseSituacao; registrado_por: string; mse_data_final?: string;
 }
 
-export interface MseKpis {
+export interface MseKpis { 
     total_medidas: string;
     total_cumprimento: string;
     total_descumprimento: string;
-    expirando_em_60_dias: string;
+    "expirando_em_60_dias": string; 
 }
 
 export interface MseApiResponse { 
@@ -129,8 +253,34 @@ export interface CasoListagem {
 
 
 // -------------------------------------------------------------------
-// 📌 FUNÇÃO MESTRE: fetchWithAuth (CORRIGIDA PARA TRATAMENTO ROBUSTO DE ERRO)
+// 📌 FUNÇÃO MESTRE: fetchWithAuth
 // -------------------------------------------------------------------
+
+// 🛑 INÍCIO DA MITIGAÇÃO DE LOGOUT FORÇADO 🛑
+
+/**
+ * Variável de controle de estabilidade:
+ * Indica que um POST que gera novo token (como a submissão BE) acabou de ocorrer,
+ * ativando um período de carência para erros 401.
+ */
+let isPostTokenGenerationInProgress = false;
+
+/**
+ * Altera o estado de carência de 401.
+ * Utilizado por hooks como useRequerimentoBE.ts antes e depois do POST.
+ * @param state Novo estado (true para ativar o período de carência).
+ */
+export const setPostTokenGracePeriod = (state: boolean) => {
+    isPostTokenGenerationInProgress = state;
+    if (state) {
+        // Define um timeout de segurança para resetar a flag, caso o hook falhe em limpar.
+        // 5 segundos é um tempo seguro para a maioria dos redirecionamentos/recarregamentos.
+        setTimeout(() => {
+            isPostTokenGenerationInProgress = false;
+            console.warn("Aviso: Período de carência de 401 resetado via timeout de segurança.");
+        }, 5000); 
+    }
+};
 
 async function fetchWithAuth(endpoint: string, options: RequestInit = {}) {
     const token = localStorage.getItem('token');
@@ -146,40 +296,59 @@ async function fetchWithAuth(endpoint: string, options: RequestInit = {}) {
     
     const response = await fetch(`${API_BASE_URL}${endpoint}`, { ...options, headers });
     
+    // -------------------------------------------------------------------
+    // 🛑 PONTO CRÍTICO: SALVAR NOVO TOKEN ANTES DO TRATAMENTO DE ERRO (200/201)
+    // -------------------------------------------------------------------
+    const newToken = response.headers.get('Authorization');
+    if (newToken && newToken.startsWith('Bearer ')) {
+        const actualToken = newToken.replace('Bearer ', '');
+        localStorage.setItem('token', actualToken); // Sobrescreve o token antigo
+        console.log("Token de sessão atualizado via header de resposta.");
+    }
+
+
     if (!response.ok) {
         
         if (response.status === 401) {
+            
+            // 🛑 Lógica de Mitigação: (MANTIDA)
+            if (isPostTokenGenerationInProgress) {
+                console.warn(`401 ignorado: Período de carência ativo após submissão de token. Requisição: ${endpoint}`);
+                throw new Error('POST_TOKEN_RACE_CONDITION_MITIGATED');
+            }
+            // Se a flag não estiver ativa, é um 401 genuíno e deve disparar o logout.
             throw new Error('UNAUTHORIZED_SESSION_EXPIRED'); 
         }
         if (response.status === 403) {
             throw new Error('FORBIDDEN_PERMISSION_DENIED'); 
         }
         
-        // 🛑 CORREÇÃO CRÍTICA: Tenta ler o JSON, mas usa o status text se o corpo estiver vazio/inválido
         const contentType = response.headers.get('content-type');
-        let errorData;
+        let errorData;
 
-        if (contentType && contentType.includes('application/json')) {
-            try {
-                errorData = await response.json();
-            } catch (e) {
-                // Se falhar ao ler JSON (corpo vazio/malformado), usa uma mensagem padrão
-                errorData = { message: `Erro ${response.status}: Falha de comunicação/JSON vazio.` };
-            }
-        } else {
-            // Se não é JSON (ex: HTML de erro), usa a mensagem padrão de status
-            errorData = { message: `Erro ${response.status}: ${response.statusText}` };
-        }
+        if (contentType && contentType.includes('application/json')) {
+            try {
+                errorData = await response.json();
+            } catch (e) {
+                errorData = { message: `Erro ${response.status}: Falha de comunicação/JSON vazio.` };
+            }
+        } else {
+            errorData = { message: `Erro ${response.status}: ${response.statusText}` };
+        }
         
         throw new Error(errorData.message || 'Ocorreu um erro na requisição');
     }
     
+    // -------------------------------------------------------------------
+    // SE CHEGAR AQUI, A RESPOSTA É OK (2XX)
+    // -------------------------------------------------------------------
     const contentType = response.headers.get('content-type');
     if (contentType && (contentType.includes('application/pdf') || contentType.includes('application/octet-stream'))) {
         return response;
     }
     return response.json();
 }
+// 🛑 FIM DA MITIGAÇÃO DE LOGOUT FORÇADO 🛑
 
 // 🟢 Função auxiliar para adicionar parâmetros de filtro
 const appendFiltros = (filters?: FiltrosBase): string => {
@@ -196,7 +365,7 @@ const appendFiltros = (filters?: FiltrosBase): string => {
 
 
 // -------------------------------------------------------------------
-// --- FUNÇÕES DA API (CRUD PADRÃO) ---
+// --- FUNÇÕES DA API (MÓDULOS) ---
 // -------------------------------------------------------------------
 
 // AUTENTICAÇÃO
@@ -208,6 +377,8 @@ export async function login(username: string, password: string): Promise<LoginRe
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || 'Erro de autenticação');
+    // NOTE: A função login salva o token diretamente na resposta JSON,
+    // mas a lógica de refresh deve estar no fetchWithAuth para todas as rotas.
     return data;
 }
 
@@ -218,21 +389,52 @@ export const updateCasoStatus = (casoId: string | number, status: string) => fet
 export const deleteCaso = (casoId: string | number) => fetchWithAuth(`/api/casos/${casoId}`, { method: 'DELETE' });
 export const getCasoById = (id: string): Promise<CasoDetalhado> => fetchWithAuth(`/api/casos/${id}`);
 
-// 🛑 CORRIGIDO: Função de Listagem CRAS agora aceita filtros
-export const listCrasCases = (filters?: { unitId?: string }): Promise<CasoListagem[]> => {
-    // Monta o parâmetro de query se o unitId for fornecido
-    const params = filters?.unitId ? `?unitId=${filters.unitId}` : '';
-    
-    // A rota deve ser chamada com o filtro: /api/cras/casos?unitId=3
-    return fetchWithAuth(`${CRAS_BASE_URL}/casos${params}`);
+// 🟢 Busca Rápida de Casos (para o CaseLookup)
+// 🛑 CORREÇÃO FINAL: Tipagem ajustada para retornar um Array
+export const searchCasosBuscaRapida = (searchTerm: string): Promise<CasoBuscaRapida[]> => {
+    const params = new URLSearchParams({ q: searchTerm });
+    return fetchWithAuth(`/api/casos/busca-rapida?${params.toString()}`);
 };
 
 
-// -------------------------------------------------------------------
-// --- FUNÇÕES DA API (DEMANDAS, DASHBOARD, VIGILÂNCIA, MSE) ---
-// -------------------------------------------------------------------
-// ... (O restante das funções API MSE, DASHBOARD, etc. permanecem inalteradas)
-export const getCasosFiltrados = (filters?: FiltrosCasos): Promise<any[]> => {
+// 🛑 Listagem CRAS (MÓDULO CRAS)
+export const listCrasCases = (filters?: { unitId?: string }): Promise<CasoListagem[]> => {
+    const params = filters?.unitId ? `?unitId=${filters.unitId}` : '';
+    return fetchWithAuth(`${CRAS_BASE_URL}/casos${params}`);
+};
+
+// 🛑 CRIAÇÃO E LISTAGEM DE INSTRUMENTAIS (MÓDULO INSTRUMENTAIS)
+export const createInstrumental = (data: InstrumentalPayload): Promise<Instrumental> => 
+    fetchWithAuth(`/api/instrumentais`, { method: 'POST', body: JSON.stringify(data) });
+
+export const listInstrumentais = (filters?: { unitId?: string }): Promise<InstrumentalListado[]> => 
+    fetchWithAuth(`/api/instrumentais`);
+
+// 🟢 Busca o detalhe completo de um instrumental
+// 🚨 V.74: Rota correta para o detalhe. O erro estava no componente/hook que chamava /historico.
+export const fetchDetalheInstrumental = (id: string): Promise<InstrumentalDetalheType> => 
+    fetchWithAuth(`/api/instrumentais/${id}`);
+    
+// 🛑 Adicionando a rota de Edição/Patch para o Instrumental
+export const updateInstrumental = (id: string, data: Partial<InstrumentalPayload>) =>
+    fetchWithAuth(`/api/instrumentais/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+
+
+// 🟢 Busca o Histórico Real para a Timeline 🟢
+export const fetchProcessoHistorico = (instrumentalId: string): Promise<HistoricoEvento[]> => 
+    fetchWithAuth(`/api/instrumentais/${instrumentalId}/historico`);
+
+// 🟢 Busca Pareceres Antigos do Mesmo Caso (para Comparação) 🟢
+export const fetchHistoricoCaso = (casoId: string): Promise<HistoricoCaso[]> => 
+    fetchWithAuth(`/api/instrumentais/historico-caso/${casoId}`)
+        .then((historico: any[]) => historico.map(h => ({
+            ...h,
+            valor_concessao: parseSafeFloat(h.valor_concessao) // 🚨 V.108: Conversão segura
+        })) as HistoricoCaso[]);
+
+
+// 🛑 FUNÇÕES GERAIS (BUSCA, ACOMPANHAMENTO, ANEXOS)
+export const getCasosFiltrados = (filters?: FiltrosCasos) => {
     let endpoint = '/api/casos'; 
     if (filters?.origem === 'vigilancia') {
         endpoint = '/api/vigilancia/casos-filtrados'; 
@@ -242,7 +444,7 @@ export const getCasosFiltrados = (filters?: FiltrosCasos): Promise<any[]> => {
     return fetchWithAuth(`${endpoint}${paramsString}`);
 };
 
-export const searchCasosByTerm = (searchTerm: string): Promise<any[]> => {
+export const searchCasosByTerm = (searchTerm: string) => {
     const params = new URLSearchParams({ q: searchTerm });
     return fetchWithAuth(`/api/casos?${params.toString()}`);
 };
@@ -322,10 +524,62 @@ export const createMseRegistro = (data: MseRegistroBody): Promise<{ message: str
             body: JSON.stringify(payload),
         });
     } catch (err) {
-        console.error("Erro ao recuperar unit_id do usuário para MSE:", err);
         throw new Error("Falha ao incluir unidade do usuário na requisição MSE.");
     }
 };
 
 export const getMseRegistroById = (id: number): Promise<MseRegistroBody> => 
     fetchWithAuth(`/api/mse/registros/${id}`);
+
+
+// 🛑 ROTAS DE GESTÃO DE MEMORANDOS (BENEFÍCIOS EVENTUAIS) 🛑
+
+// 1. Geração de Lote (POST /memorandos/gerar-lote)
+export const gerarMemorando = (data: GerarMemorandoPayload): Promise<{ message: string, memoId: number }> => 
+    fetchWithAuth(`/api/memorandos/gerar-lote`, { method: 'POST', body: JSON.stringify(data) });
+
+// 2. Listagem de Lotes/Memorandos (GET /memorandos)
+export const listMemorandos = (): Promise<Memorando[]> => 
+    fetchWithAuth(`/api/memorandos`);
+
+// 3. Atualização de Status (PATCH /memorandos/:id/status)
+export const updateMemorandoStatus = (id: number, status: string): Promise<{ message: string }> => 
+    fetchWithAuth(`/api/memorandos/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
+
+// 4. Listar Pareceres Pendentes (GET /memorandos/pareceres-pendentes)
+export const listPareceresPendentes = (unitId: number): Promise<ParecerPendente[]> => 
+    fetchWithAuth(`/api/memorandos/pareceres-pendentes?unitId=${unitId}`);
+    
+// 5. Listar Pareceres em Lote (GET /memorandos/:id/pareceres)
+export const fetchMemoPareceres = (memoId: number): Promise<ParecerVinculado[]> => 
+    fetchWithAuth(`/api/memorandos/${memoId}/pareceres`)
+        .then((pareceres: any[]) => pareceres.map(p => ({
+            ...p,
+            valor_concessao: parseSafeFloat(p.valor_concessao) // 🚨 V.108: Conversão segura
+        })) as ParecerVinculado[]);
+
+// 🟢 6. Busca Sugestão de Lotes (GET /memorandos/sugestao-lotes) 🟢
+export const fetchSugestaoLotes = (unitId: number): Promise<SugestaoLote[]> => 
+    fetchWithAuth(`/api/memorandos/sugestao-lotes?unitId=${unitId}`)
+        .then((sugestoes: any[]) => sugestoes.map(s => ({
+            ...s,
+            total_valor: parseSafeFloat(s.total_valor) // 🚨 V.108: Conversão segura
+        })) as SugestaoLote[]);
+
+// 🟢 7. Chama o Algoritmo de Elegibilidade 🟢
+export const fetchAnaliseElegibilidade = (data: AnalisePayload): Promise<ResultadoAnalise> => {
+    
+    const payloadParaBackend = {
+        dadosRequerimento: {
+            ...data.dadosConcessaoJsonb, 
+            rendaTotal: data.rendaTotal,
+            membrosFamilia: data.membrosFamilia,
+        },
+        valorConcessao: data.valorConcessao
+    };
+
+    return fetchWithAuth(`/api/instrumentais/analise-elegibilidade`, { 
+        method: 'POST', 
+        body: JSON.stringify(payloadParaBackend) 
+    });
+};

@@ -9,8 +9,18 @@
     "moduleResolution": "node",
     "resolveJsonModule": true,
     "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true
+    "forceConsistentCasingInFileNames": true,
+
+    // 🛑 AJUSTE CRÍTICO: Removendo alias de caminho que causam conflito
+    "baseUrl": "./src", 
+    "paths": {
+      // Deixamos apenas o alias para constantes, se for usado, mas removemos o alias "src/*": ["*"]
+      // para evitar que conflite com pacotes node_modules (como o Zod).
+      "@constants/*": ["constants/*"]
+      // "src/*": ["*"] FOI REMOVIDO
+    }
   },
   "include": ["src"],
   "exclude": ["node_modules"]
 }
+

@@ -15,53 +15,70 @@ const cleanSqlString = (sql: string): string => {
     return sql.replace(/\s+/g, ' ').trim();
 };
 
-// 🛑 Aplica apenas a checagem de autenticação e filtro de unidade no router.use
-router.use(authMiddleware, unitAccessMiddleware('users', 'unit_id'));
+// 🛑 CORREÇÃO ARQUITETURAL: Aplicamos APENAS a autenticação de forma global
+router.use(authMiddleware);
 
 
 // =======================================================================
 // MIDDLEWARE AUXILIAR: Checa se o usuário pode editar o alvo (Baseado no unit_id)
+// 🛑 MIDDLEWARE APLICADO AQUI (Não está no router.use, pois precisa do req.params)
 // =======================================================================
 async function checkUserUnitAccess(req: Request, res: Response, next: NextFunction) {
     const { id } = req.params;
-    const accessFilter = req.accessFilter!;
+    // 🛑 NOVO: Aplicamos o filtro de unidade apenas para a checagem local
+    unitAccessMiddleware('users', 'unit_id')(req, res, async () => {
+        const accessFilter = req.accessFilter!; // O filtro está garantido aqui
 
-    // 1. Resolve Placeholders e Parâmetros
-    const params: (string | number)[] = [id];
-    let unitWhere = accessFilter.whereClause;
-    
-    // Substituir $X, $Y pelos números reais dos placeholders ($2, $3...)
-    if (accessFilter.params.length === 1) {
-        unitWhere = unitWhere.replace('$X', `$${params.length + 1}`);
-        params.push(accessFilter.params[0]);
-    } else if (accessFilter.params.length === 2) {
-        unitWhere = unitWhere.replace('$X', `$${params.length + 1}`).replace('$Y', `$${params.length + 2}`);
-        params.push(accessFilter.params[0], accessFilter.params[1]);
-    }
+        // 1. Resolve Placeholders e Parâmetros (O ID do alvo é o primeiro parâmetro)
+        const params: (string | number)[] = [id];
+        
+        // 2. Concatena a checagem de ID com a cláusula de acesso, remapeando placeholders
+        let unitWhere = accessFilter.whereClause;
 
-    // 2. Checa se o ID do usuário (req.params.id) está dentro da(s) unidade(s) permitida(s).
-    const query = cleanSqlString(`SELECT id FROM users WHERE id = $1 AND ${unitWhere}`);
-    
-    try {
-        // ✅ CORREÇÃO: Usando pool.query diretamente para evitar erro de 'release'
-        const result = await pool.query(query, params);
-        if (result.rowCount === 0) {
-            return res.status(403).json({ message: "Acesso Proibido. Você não pode editar usuários de outras unidades." });
-        }
-        next();
-    } catch (error) {
-        console.error("Erro na checagem de acesso de usuário:", error);
-        res.status(500).json({ message: "Erro de validação de acesso." });
-    }
+        // Se a cláusula não for TRUE (Gestor Geral), injetamos os parâmetros de ACV após o $1 (ID do Alvo)
+        if (unitWhere !== 'TRUE') {
+             const filterParams = accessFilter.params;
+             let currentParamIndex = 1; // O ID do Alvo é o $1
+
+             for (let i = 0; i < filterParams.length; i++) {
+                 // Substitui $1, $2 (do filtro) por $2, $3 (na query)
+                 const oldPlaceholder = new RegExp(`\\$${i + 1}`, 'g');
+                 const newPlaceholder = `$${currentParamIndex + 1 + i}`;
+                 unitWhere = unitWhere.replace(oldPlaceholder, newPlaceholder);
+             }
+             
+             // 3. Adiciona os parâmetros do filtro (unit_id)
+             params.push(...filterParams);
+             unitWhere = `AND ${unitWhere}`; // Adiciona o AND para concatenar com o ID
+        } else {
+            // Se for gestor, o filtro é TRUE, apenas ID é necessário.
+            unitWhere = '';
+        }
+
+        // 4. Checa se o ID do usuário (req.params.id) está dentro da(s) unidade(s) permitida(s).
+        const query = cleanSqlString(`SELECT id FROM users WHERE id = $1 ${unitWhere}`);
+        
+        try {
+            const result = await pool.query(query, params);
+            if (result.rowCount === 0) {
+                return res.status(403).json({ message: "Acesso Proibido. Você não pode editar usuários de outras unidades." });
+            }
+            next();
+        } catch (error) {
+            console.error("Erro na checagem de acesso de usuário (SQL):", error);
+            res.status(500).json({ message: "Erro de validação de acesso." });
+        }
+    });
 }
 
 
 // =======================================================================
 // ROTA GET /users (Listagem: AGORA LISTA TODOS ATIVOS DA UNIDADE)
+// 🛑 MIDDLEWARE APLICADO AQUI 🛑
 // =======================================================================
 router.get("/", 
-    // ✅ CORREÇÃO: Removido checkRole para permitir a listagem de técnicos.
-    async (req: Request, res: Response) => {
+    unitAccessMiddleware('users', 'unit_id'), // Aplica o ACV de forma granular
+    async (req: Request, res: Response) => {
     const accessFilter = req.accessFilter!; 
     
     try {
@@ -69,34 +86,24 @@ router.get("/",
         const params: (string | number)[] = [];
         const additionalWhereClauses: string[] = [];
 
-        // O filtro de unidade já está no req.accessFilter!
+        // 1. Resolve Placeholders e Parâmetros do Filtro de Unidade
         if (accessFilter.whereClause !== 'TRUE') { 
             
-            // 1. Resolve Placeholders e Parâmetros
-            let unitWhere = accessFilter.whereClause;
-            
-            if (accessFilter.params.length === 1) {
-                unitWhere = unitWhere.replace('$X', `$${params.length + 1}`);
-            } else if (accessFilter.params.length === 2) {
-                unitWhere = unitWhere.replace('$X', `$${params.length + 1}`).replace('$Y', `$${params.length + 2}`);
-            }
-            
-            // Adicionar os parâmetros da unidade à lista principal
+            // A rota GET /users só tem o filtro de unidade. Ele usa $1, $2, etc. diretamente.
+            additionalWhereClauses.push(accessFilter.whereClause);
             params.push(...accessFilter.params);
 
-            // 2. Query com filtro de unidade
-            additionalWhereClauses.push(unitWhere);
         } 
         
-        // ⭐️ FIX: Lista APENAS usuários ativos.
-        additionalWhereClauses.push('is_active = true');
+        // ⭐️ FIX: Lista APENAS usuários ativos.
+        additionalWhereClauses.push('is_active = true');
 
-        // Juntar as cláusulas e montar a query
-        if (additionalWhereClauses.length > 0) {
-             query += ` WHERE ${additionalWhereClauses.join(' AND ')} ORDER BY nome_completo ASC`;
-        } else {
-             query += ` ORDER BY nome_completo ASC`;
-        }
+        // Juntar as cláusulas e montar a query
+        if (additionalWhereClauses.length > 0) {
+             query += ` WHERE ${additionalWhereClauses.join(' AND ')} ORDER BY nome_completo ASC`;
+        } else {
+             query += ` ORDER BY nome_completo ASC`;
+        }
 
         const finalQuery = cleanSqlString(query); 
         const result = await pool.query(finalQuery, params);
@@ -106,7 +113,7 @@ router.get("/",
         console.error("Erro ao listar usuários:", err.message);
         res.status(500).json({ message: "Erro ao buscar usuários." });
     }
-    }
+    }
 );
 
 
@@ -114,6 +121,7 @@ router.get("/",
 // ROTA POST /users (Criação)
 // =======================================================================
 router.post("/", checkRole(['coordenador', 'gestor']), async (req: Request, res: Response) => {
+// ... (Rota inalterada)
     const { username, password, role, nome_completo, cargo, unit_id } = req.body;
     const adminUser = req.user!; 
     const adminRole = adminUser.role;
@@ -127,7 +135,7 @@ router.post("/", checkRole(['coordenador', 'gestor']), async (req: Request, res:
         return res.status(400).json({ message: "Todos os campos (usuário, senha, perfil, nome completo, cargo, unidade) são obrigatórios." });
     }
     
-    // ⭐️ CORREÇÃO CRÍTICA AQUI: Adicionamos as novas roles do CRAS
+    // ⭐️ CORREÇÃO CRÍTICA AQUI: Adicionamos as novas roles do CRAS
     const validRoles = ['tecnico_superior', 'tecnico_medio', 'coordenador', 'gestor', 'vigilancia', 'coordenador_cras', 'tecnico_cras'];
     if (!validRoles.includes(role)) {
         return res.status(400).json({ message: `Perfil (role) inválido. Role recebida: ${role}. Roles aceitas: ${validRoles.join(', ')}` });
@@ -169,6 +177,7 @@ router.post("/", checkRole(['coordenador', 'gestor']), async (req: Request, res:
 
 // =======================================================================
 // ROTA PUT /users/:id (Edição)
+// 🛑 MIDDLEWARE APLICADO AQUI 🛑
 // =======================================================================
 router.put("/:id", checkRole(['coordenador', 'gestor']), checkUserUnitAccess, async (req: Request, res: Response) => {
     const { id } = req.params;

@@ -20,9 +20,10 @@ import encaminhamentosRoutes from "./routes/encaminhamentos";
 import anexosRoutes from "./routes/anexos";
 import crasRouter from './routes/cras';
 // 1. IMPORTAÇÃO da nova rota de demandas
-import demandasRoutes from "./routes/demandas"; 
-
-
+import demandasRoutes from "./routes/demandas";
+import instrumentaisRoutes from "./routes/instrumentais";
+import memorandosRoutes from "./routes/memorandos";
+import beneficiosRoutes from "./routes/beneficios"; // 👈 NOVO IMPORT
 
 const app = express();
 
@@ -53,6 +54,9 @@ const PORT = process.env.PORT || 4000;
     app.use('/api/cras', crasRouter);
     // 2. REGISTRO da nova rota de demandas
     app.use("/api/demandas", demandasRoutes);
+    app.use("/api/instrumentais", instrumentaisRoutes);
+    app.use("/api/memorandos", memorandosRoutes);
+    app.use("/api/beneficios", beneficiosRoutes);
 
     app.listen(PORT, () => console.log(`✅ Backend rodando em http://localhost:${PORT}`));
   } catch (err) {

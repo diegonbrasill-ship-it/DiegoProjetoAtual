@@ -38,7 +38,6 @@ const PROFILE_OPTIONS = [
     { value: "coordenador", label: "Coordenador(a) CREAS" }, 
     { value: "gestor", label: "Secretário(a) / Gestor Geral" },
     { value: "vigilancia", label: "Vigilância Socioassistencial" },
-    // ⭐️ NOVO: Perfils CRAS
     { value: "coordenador_cras", label: "Coordenador(a) CRAS" },
     { value: "tecnico_cras", label: "Técnico(a) CRAS" },
 ];
@@ -100,7 +99,8 @@ export default function GerenciarUsuarios() {
   };
   
   const handleUnitChange = (value: string) => {
-    const selectedUnitId = value && value !== 'null' ? parseInt(value, 10) : null;
+    // Se o valor for 'null' string (vindo do Select), ou vazio, ou 'null', ele é tratado como null.
+    const selectedUnitId = (value && value !== 'null' && value !== 'undefined') ? parseInt(value, 10) : null;
     setNewUser(prev => ({ ...prev, unit_id: selectedUnitId }));
   };
 
